@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NIDS // Triage Console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg-base: #0A0F1A;
+    --bg-panel: #10182B;
+    --bg-panel-alt: #0D1424;
+    --bg-hover: #16213A;
+    --border: #212C45;
+    --border-soft: #1A2338;
+    --text-primary: #E7ECF5;
+    --text-muted: #7C88A3;
+    --text-dim: #4B5670;
+    --signal: #5EEAD4;
+    --signal-dim: #1F5F58;
+    --sev-critical: #F43F5E;
+    --sev-high: #FB923C;
+    --sev-medium: #FBBF24;
+    --sev-low: #60A5FA;
+    --sev-info: #566178;
+    --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+    --sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  html, body {
+    background: var(--bg-base);
+    color: var(--text-primary);
+    font-family: var(--sans);
+    font-size: 14px;
+  }
+  ::selection { background: var(--signal-dim); color: var(--signal); }
+
+  .shell { max-width: 1400px; margin: 0 auto; padding: 20px 24px 60px; }
+
+  /* ---- header ---- */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 16px; margin-bottom: 20px; border-bottom: 1px solid var(--border-soft);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 7px; background: linear-gradient(150deg, #14243A, #0B1424);
+    border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
+    font-family: var(--mono); font-weight: 800; color: var(--signal); font-size: 15px;
+  }
+  .brand-text h1 { font-family: var(--mono); font-size: 15px; font-weight: 700; margin: 0; letter-spacing: 0.02em; }
+  .brand-text .sub { font-size: 11px; color: var(--text-dim); font-family: var(--mono); letter-spacing: 0.04em; }
+  .live-pill {
+    display: flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 11px;
+    color: var(--signal); border: 1px solid var(--signal-dim); background: rgba(94,234,212,0.06);
+    padding: 6px 12px; border-radius: 20px; letter-spacing: 0.06em;
+  }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--signal); animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; box-shadow: 0 0 0 0 rgba(94,234,212,0.5); } 50% { opacity: .55; box-shadow: 0 0 0 5px rgba(94,234,212,0); } }
+  @media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+  .model-badge { font-family: var(--mono); font-size: 11px; color: var(--text-muted); text-align: right; line-height: 1.5; }
+  .model-badge b { color: var(--text-primary); }
+
+  /* ---- stat strip: signal-bar meters ---- */
+  .stats {
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 20px;
+  }
+  .stat-card {
+    background: var(--bg-panel); border: 1px solid var(--border-soft); border-radius: 10px;
+    padding: 14px 16px; position: relative; overflow: hidden;
+  }
+  .stat-card .label { font-family: var(--mono); font-size: 10px; color: var(--text-dim); letter-spacing: 0.08em; text-transform: uppercase; }
+  .stat-card .value { font-family: var(--mono); font-size: 26px; font-weight: 700; margin-top: 6px; }
+  .sigbar { display: flex; gap: 3px; margin-top: 10px; align-items: flex-end; height: 16px; }
+  .sigbar i { flex: 1; border-radius: 1px; background: var(--border); display: block; }
+  .sigbar i:nth-child(1){height:30%} .sigbar i:nth-child(2){height:50%} .sigbar i:nth-child(3){height:65%}
+  .sigbar i:nth-child(4){height:82%} .sigbar i:nth-child(5){height:100%}
+  .stat-card.sev-critical .value, .stat-card.sev-critical .sigbar i.on { color: var(--sev-critical); background: var(--sev-critical); }
+  .stat-card.sev-high .value, .stat-card.sev-high .sigbar i.on { color: var(--sev-high); background: var(--sev-high); }
+  .stat-card.sev-medium .value, .stat-card.sev-medium .sigbar i.on { color: var(--sev-medium); background: var(--sev-medium); }
+  .stat-card.sev-low .value, .stat-card.sev-low .sigbar i.on { color: var(--sev-low); background: var(--sev-low); }
+  .stat-card.total .value { color: var(--text-primary); }
+  .stat-card.total .sigbar i.on { background: var(--signal); }
+  .stat-card.open .value { color: var(--signal); }
+  .stat-card.open .sigbar i.on { background: var(--signal); }
+
+  /* ---- toolbar ---- */
+  .toolbar {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;
+  }
+  select, input[type=text] {
+    background: var(--bg-panel); border: 1px solid var(--border); color: var(--text-primary);
+    font-family: var(--sans); font-size: 12.5px; padding: 8px 11px; border-radius: 7px; outline: none;
+  }
+  select:hover, input[type=text]:hover { border-color: var(--text-dim); }
+  select:focus, input[type=text]:focus { border-color: var(--signal); }
+  input[type=text] { min-width: 220px; }
+  .toolbar .spacer { flex: 1; }
+  .btn {
+    font-family: var(--sans); font-size: 12.5px; font-weight: 600; padding: 8px 14px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--bg-panel); color: var(--text-primary); cursor: pointer;
+  }
+  .btn:hover { background: var(--bg-hover); border-color: var(--text-dim); }
+  .btn.primary { background: var(--signal); color: #08211D; border-color: var(--signal); }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn:disabled { opacity: .4; cursor: default; }
+
+  /* ---- table ---- */
+  .table-wrap { border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; background: var(--bg-panel); }
+  table { width: 100%; border-collapse: collapse; }
+  thead th {
+    text-align: left; font-family: var(--mono); font-size: 10px; color: var(--text-dim); letter-spacing: 0.07em;
+    text-transform: uppercase; padding: 10px 14px; border-bottom: 1px solid var(--border-soft); background: var(--bg-panel-alt);
+  }
+  tbody td { padding: 11px 14px; border-bottom: 1px solid var(--border-soft); font-size: 12.5px; vertical-align: middle; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--bg-hover); }
+  tbody tr:last-child td { border-bottom: none; }
+  .mono { font-family: var(--mono); }
+  .muted { color: var(--text-muted); }
+  .dim { color: var(--text-dim); }
+
+  .sev-chip {
+    display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 10.5px;
+    font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; padding: 3px 9px 3px 7px; border-radius: 20px;
+  }
+  .sev-chip .dot { width: 6px; height: 6px; border-radius: 50%; }
+  .sev-chip.critical { color: var(--sev-critical); background: rgba(244,63,94,0.12); }
+  .sev-chip.critical .dot { background: var(--sev-critical); }
+  .sev-chip.high { color: var(--sev-high); background: rgba(251,146,60,0.12); }
+  .sev-chip.high .dot { background: var(--sev-high); }
+  .sev-chip.medium { color: var(--sev-medium); background: rgba(251,191,36,0.12); }
+  .sev-chip.medium .dot { background: var(--sev-medium); }
+  .sev-chip.low { color: var(--sev-low); background: rgba(96,165,250,0.12); }
+  .sev-chip.low .dot { background: var(--sev-low); }
+  .sev-chip.info { color: var(--sev-info); background: rgba(86,97,120,0.12); }
+  .sev-chip.info .dot { background: var(--sev-info); }
+
+  .status-chip { font-family: var(--sans); font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 20px; border: 1px solid var(--border); color: var(--text-muted); }
+  .status-chip.in_progress { color: var(--signal); border-color: var(--signal-dim); }
+  .status-chip.resolved { color: #6EE7B7; border-color: #1F5F4A; }
+  .status-chip.false_positive { color: var(--text-dim); border-color: var(--border); text-decoration: line-through; }
+  .status-chip.escalated { color: var(--sev-critical); border-color: rgba(244,63,94,0.3); }
+
+  .flow { display: flex; align-items: center; gap: 6px; }
+  .conf-bar { width: 46px; height: 5px; background: var(--border); border-radius: 3px; overflow: hidden; display:inline-block; vertical-align: middle; margin-left: 6px;}
+  .conf-bar i { display: block; height: 100%; background: var(--signal); }
+
+  .empty { text-align: center; padding: 60px 20px; color: var(--text-dim); font-family: var(--mono); font-size: 12.5px; }
+
+  /* ---- detail drawer ---- */
+  .overlay { position: fixed; inset: 0; background: rgba(4,7,14,0.6); backdrop-filter: blur(2px); display: none; z-index: 50; }
+  .overlay.show { display: block; }
+  .drawer {
+    position: fixed; top: 0; right: 0; height: 100%; width: 420px; max-width: 92vw;
+    background: var(--bg-panel); border-left: 1px solid var(--border); z-index: 51;
+    transform: translateX(100%); transition: transform .2s ease; overflow-y: auto;
+  }
+  .drawer.show { transform: translateX(0); }
+  .drawer-head { padding: 18px 20px; border-bottom: 1px solid var(--border-soft); display: flex; justify-content: space-between; align-items: flex-start; }
+  .drawer-head h2 { font-family: var(--mono); font-size: 14px; margin: 0 0 6px; }
+  .drawer-close { background: none; border: none; color: var(--text-muted); font-size: 18px; cursor: pointer; line-height: 1; }
+  .drawer-body { padding: 18px 20px; }
+  .kv { display: grid; grid-template-columns: 120px 1fr; gap: 8px 10px; font-size: 12.5px; margin-bottom: 18px; }
+  .kv div:nth-child(odd) { color: var(--text-dim); font-family: var(--mono); font-size: 11px; padding-top: 1px; }
+  .kv div:nth-child(even) { color: var(--text-primary); font-family: var(--mono); }
+  .section-label { font-family: var(--mono); font-size: 10px; color: var(--text-dim); letter-spacing: 0.08em; text-transform: uppercase; margin: 18px 0 10px; }
+  .action-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  textarea {
+    width: 100%; background: var(--bg-panel-alt); border: 1px solid var(--border); color: var(--text-primary);
+    font-family: var(--sans); font-size: 12.5px; padding: 9px 11px; border-radius: 7px; resize: vertical; min-height: 56px; outline: none;
+  }
+  textarea:focus { border-color: var(--signal); }
+  .history-item { border-left: 2px solid var(--border); padding: 4px 0 4px 12px; margin-bottom: 8px; font-size: 12px; }
+  .history-item .h-action { color: var(--signal); font-family: var(--mono); font-weight: 600; }
+  .history-item .h-meta { color: var(--text-dim); font-size: 11px; }
+  .feat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-family: var(--mono); font-size: 11px; }
+  .feat-grid div:nth-child(odd) { color: var(--text-dim); }
+  .feat-grid div:nth-child(even) { color: var(--text-muted); text-align: right; }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <header>
+    <div class="brand">
+      <div class="brand-mark">NX</div>
+      <div class="brand-text">
+        <h1>TRIAGE CONSOLE</h1>
+        <div class="sub">NETWORK INTRUSION / ANOMALY DETECTOR</div>
+      </div>
+    </div>
+    <div style="display:flex; align-items:center; gap:16px;">
+      <div class="model-badge" id="modelBadge">loading model info&hellip;</div>
+      <div class="live-pill"><span class="live-dot"></span>LIVE FEED</div>
+    </div>
+  </header>
+
+  <div class="stats" id="statCards"></div>
+
+  <div class="toolbar">
+    <select id="fSeverity">
+      <option value="">All severities</option>
+      <option value="critical">Critical +</option>
+      <option value="high">High +</option>
+      <option value="medium">Medium +</option>
+      <option value="low">Low +</option>
+    </select>
+    <select id="fCategory">
+      <option value="">All categories</option>
+      <option value="dos">DoS</option>
+      <option value="probe">Probe</option>
+      <option value="r2l">R2L</option>
+      <option value="u2r">U2R</option>
+      <option value="normal">Normal (anomaly-only)</option>
+    </select>
+    <select id="fStatus">
+      <option value="">All statuses</option>
+      <option value="open">Open</option>
+      <option value="in_progress">In progress</option>
+      <option value="escalated">Escalated</option>
+      <option value="resolved">Resolved</option>
+      <option value="false_positive">False positive</option>
+    </select>
+    <input type="text" id="fSearch" placeholder="Filter by IP or service&hellip;" />
+    <div class="spacer"></div>
+    <span class="dim mono" id="resultCount" style="font-size:11px;"></span>
+    <button class="btn" id="refreshBtn">Refresh</button>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Severity</th><th>Time</th><th>Source &rarr; Destination</th><th>Service</th>
+          <th>Predicted</th><th>Confidence</th><th>Triage</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+    <div class="empty" id="emptyState" style="display:none;">No events match these filters.</div>
+  </div>
+</div>
+
+<div class="overlay" id="overlay"></div>
+<div class="drawer" id="drawer"></div>
+
+<script>
+const API = '';
+let currentEvent = null;
+
+const sevLabel = s => ({critical:'Critical', high:'High', medium:'Medium', low:'Low', info:'Info'}[s] || s);
+const statusLabel = s => ({open:'Open', in_progress:'In progress', resolved:'Resolved', false_positive:'False positive', escalated:'Escalated'}[s] || s);
+const fmtTime = ts => new Date(ts*1000).toLocaleString(undefined, {month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit'});
+
+async function loadStats() {
+  const r = await fetch(API + '/stats'); const s = await r.json();
+  document.getElementById('modelBadge').innerHTML =
+    `MODEL ACCURACY <b>${(s.model_accuracy*100).toFixed(1)}%</b> &nbsp;·&nbsp; MACRO-F1 <b>${s.model_macro_f1.toFixed(3)}</b>`;
+
+  const cards = [
+    {label:'Flagged Events', value: s.flagged_events, cls:'total', on:5},
+    {label:'Critical', value: s.by_severity.critical, cls:'sev-critical', on:5},
+    {label:'High', value: s.by_severity.high, cls:'sev-high', on:4},
+    {label:'Medium', value: s.by_severity.medium, cls:'sev-medium', on:3},
+    {label:'Low', value: s.by_severity.low, cls:'sev-low', on:2},
+    {label:'Open queue', value: s.by_triage_status.open, cls:'open', on:3},
+  ];
+  document.getElementById('statCards').innerHTML = cards.map(c => `
+    <div class="stat-card ${c.cls}">
+      <div class="label">${c.label}</div>
+      <div class="value">${c.value.toLocaleString()}</div>
+      <div class="sigbar">${[1,2,3,4,5].map(i => `<i class="${i<=c.on?'on':''}"></i>`).join('')}</div>
+    </div>`).join('');
+}
+
+function sevChip(sev) { return `<span class="sev-chip ${sev}"><span class="dot"></span>${sevLabel(sev)}</span>`; }
+function statusChip(status) { return `<span class="status-chip ${status}">${statusLabel(status)}</span>`; }
+
+async function loadEvents() {
+  const params = new URLSearchParams({ limit: 200 });
+  const sev = document.getElementById('fSeverity').value;
+  const cat = document.getElementById('fCategory').value;
+  const status = document.getElementById('fStatus').value;
+  if (sev) params.set('min_severity', sev);
+  if (cat) params.set('category', cat);
+  if (status) params.set('status', status);
+
+  const r = await fetch(API + '/flagged-traffic?' + params.toString());
+  const data = await r.json();
+  let events = data.events;
+
+  const q = document.getElementById('fSearch').value.trim().toLowerCase();
+  if (q) events = events.filter(e => e.src_ip.includes(q) || e.dst_ip.includes(q) || e.service.toLowerCase().includes(q));
+
+  document.getElementById('resultCount').textContent = `${events.length} of ${data.total} shown`;
+  const tbody = document.getElementById('tbody');
+  document.getElementById('emptyState').style.display = events.length ? 'none' : 'block';
+
+  tbody.innerHTML = events.map(e => `
+    <tr data-id="${e.event_id}">
+      <td>${sevChip(e.severity)}</td>
+      <td class="mono muted">${fmtTime(e.timestamp)}</td>
+      <td class="mono">${e.src_ip} <span class="dim">&rarr;</span> ${e.dst_ip}</td>
+      <td class="mono muted">${e.protocol}/${e.service}</td>
+      <td class="mono">${e.predicted_category.toUpperCase()}${e.isolation_forest_anomalous ? ' <span class="dim" title="Isolation Forest also flagged this as anomalous">⚠</span>' : ''}</td>
+      <td class="mono muted">${(e.confidence*100).toFixed(0)}%<span class="conf-bar"><i style="width:${e.confidence*100}%"></i></span></td>
+      <td>${statusChip(e.triage.status)}</td>
+    </tr>`).join('');
+
+  tbody.querySelectorAll('tr').forEach(tr => tr.addEventListener('click', () => openDrawer(tr.dataset.id)));
+}
+
+async function openDrawer(id) {
+  const r = await fetch(API + '/flagged-traffic/' + id);
+  const e = await r.json();
+  currentEvent = e;
+  document.getElementById('drawer').innerHTML = renderDrawer(e);
+  document.getElementById('drawer').classList.add('show');
+  document.getElementById('overlay').classList.add('show');
+  wireDrawerActions(e);
+}
+
+function closeDrawer() {
+  document.getElementById('drawer').classList.remove('show');
+  document.getElementById('overlay').classList.remove('show');
+}
+
+function renderDrawer(e) {
+  const feats = e.raw_features || {};
+  const featKeys = ['duration','protocol_type','service','flag','src_bytes','dst_bytes','count','srv_count','serror_rate','same_srv_rate','logged_in','num_failed_logins'];
+  const historyHtml = (e.triage.history || []).slice().reverse().map(h => `
+    <div class="history-item">
+      <div class="h-action">${h.action.replace('_',' ')}</div>
+      <div class="h-meta">${h.analyst || 'unassigned'} &middot; ${new Date(h.at*1000).toLocaleString()}${h.notes ? ' &middot; "' + h.notes.replace(/</g,'&lt;') + '"' : ''}</div>
+    </div>`).join('') || '<div class="dim mono" style="font-size:11.5px;">No triage actions yet.</div>';
+
+  return `
+    <div class="drawer-head">
+      <div>
+        <h2>${sevChip(e.severity)} &nbsp;${e.predicted_category.toUpperCase()}</h2>
+        <div class="dim mono" style="font-size:11px;">${e.event_id}</div>
+      </div>
+      <button class="drawer-close" id="closeBtn">&times;</button>
+    </div>
+    <div class="drawer-body">
+      <div class="kv">
+        <div>Time</div><div>${fmtTime(e.timestamp)}</div>
+        <div>Source</div><div>${e.src_ip}</div>
+        <div>Destination</div><div>${e.dst_ip}</div>
+        <div>Protocol</div><div>${e.protocol} / ${e.service}</div>
+        <div>Confidence</div><div>${(e.confidence*100).toFixed(1)}%</div>
+        <div>Iso. Forest</div><div>${e.isolation_forest_anomalous ? 'anomalous (score ' + e.isolation_forest_score.toFixed(3) + ')' : 'consistent with normal'}</div>
+      </div>
+
+      <div class="section-label">Analyst actions</div>
+      <div class="action-row">
+        <button class="btn" data-action="assign">Assign to me</button>
+        <button class="btn" data-action="escalate">Escalate</button>
+        <button class="btn primary" data-action="resolve">Resolve</button>
+        <button class="btn" data-action="false_positive">False positive</button>
+        ${e.triage.status !== 'open' ? '<button class="btn" data-action="reopen">Reopen</button>' : ''}
+      </div>
+      <textarea id="notesInput" placeholder="Analyst (optional) and notes for this action&hellip;"></textarea>
+
+      <div class="section-label">Triage history</div>
+      ${historyHtml}
+
+      <div class="section-label">Raw connection features</div>
+      <div class="feat-grid">
+        ${featKeys.map(k => `<div>${k}</div><div>${feats[k] !== undefined ? feats[k] : '&mdash;'}</div>`).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function wireDrawerActions(e) {
+  document.getElementById('closeBtn').addEventListener('click', closeDrawer);
+  document.querySelectorAll('[data-action]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const notes = document.getElementById('notesInput').value.trim();
+      await fetch(API + `/flagged-traffic/${e.event_id}/triage`, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ action: btn.dataset.action, analyst: 'aryan', notes: notes || null })
+      });
+      await openDrawer(e.event_id);
+      await Promise.all([loadEvents(), loadStats()]);
+    });
+  });
+}
+
+document.getElementById('overlay').addEventListener('click', closeDrawer);
+document.getElementById('refreshBtn').addEventListener('click', () => { loadEvents(); loadStats(); });
+['fSeverity','fCategory','fStatus'].forEach(id => document.getElementById(id).addEventListener('change', loadEvents));
+document.getElementById('fSearch').addEventListener('input', () => { clearTimeout(window._t); window._t = setTimeout(loadEvents, 200); });
+
+loadStats(); loadEvents();
+setInterval(() => { loadStats(); loadEvents(); }, 20000);
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# Generated model artifacts (run train_model.py to recreate)
+model/
+
+# Runtime database
+triage.db
