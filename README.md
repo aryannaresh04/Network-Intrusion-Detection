@@ -49,20 +49,44 @@ with your own captured traffic.
 
 **Severity** is a heuristic combining the predicted attack category, the
 classifier's confidence, and whether the isolation forest independently
-agrees it's anomalous (`_severity_for()` in `app.py`) — critical/high/medium
-map roughly to u2r/dos/r2l base severity, bumped or dropped based on model
-agreement and confidence.
+agrees it's anomalous (`_severity_for()` in `app.py`). Two rules keep the
+tiers meaningful rather than merely decorative:
+
+- **Corroboration can raise priority but never manufacture a `critical`.**
+  Model agreement is near-unconditional on the common classes (confidence
+  >0.85 fires on 87% of DoS predictions; the isolation forest agrees on 88%
+  of them), so letting agreement escalate DoS from its `high` base would put
+  a quarter of all traffic in `critical`. That tier is reserved for
+  categories whose *impact* is critical on its own — u2r, i.e. host
+  compromise.
+- **Isolation-forest-only detections land in the queue, not in `info`.**
+  When the classifier says `normal` and only the anomaly detector objects,
+  the event is tiered by anomaly score (`≥0.05` → `medium`, below → `low`).
+  These are the novel-attack catches the layered design exists for, and 83%
+  of them are real attacks — burying them in `info` would delete the second
+  model's entire contribution from the analyst's view.
+
+The resulting queue is a genuine ordering — precision falls monotonically as
+you descend it:
+
+| tier | events | share that are real attacks |
+|---|---|---|
+| critical | 2 | 50% |
+| high | 5,842 | 98.9% |
+| medium | 2,621 | 93.0% |
+| low | 1,571 | 73.9% |
+| info (not queued) | 12,508 | 27.7% |
 
 ## Results — and an honest read on them
 
 ```
               precision  recall  f1
-dos              0.96     0.76   0.85
-normal           0.63     0.97   0.77
-probe            0.85     0.60   0.70
-r2l              0.81     0.00   0.01
-u2r              0.33     0.01   0.03
-accuracy: 0.737   macro-F1: 0.472
+dos                0.96    0.76 0.85
+normal             0.63    0.97 0.77
+probe              0.85    0.60 0.70
+r2l                0.85    0.01 0.01
+u2r                0.50    0.03 0.06
+accuracy: 0.737   macro-F1: 0.478
 ```
 
 The weak R2L/U2R recall isn't a tuning failure — it's the defining property
@@ -71,12 +95,23 @@ never appear in `KDDTrain+` at all** (e.g. `httptunnel`, `snmpguess`,
 `xlock`, `sqlattack`), and most of the R2L test traffic falls into exactly
 that bucket. NSL-KDD was built this way on purpose, to test generalization
 to unseen attack variants rather than memorization — which is also *why*
-the IsolationForest is in the pipeline: combining both models raises U2R
-recall from 6%→34% and DoS/Probe into the high 80s/90s (see
-`model/metrics.json` and the recall check in git history / rerun
-`train_model.py` to reproduce). That's a legitimate talking point for a
-report or interview: a single supervised classifier plateaus on novel
-attack variants; layering an unsupervised detector recovers real signal.
+the IsolationForest is in the pipeline. Share of each true class that the
+pipeline flags at all, classifier alone vs. both models combined:
+
+| true class | classifier only | + isolation forest |
+|---|---|---|
+| dos | 77.2% | **89.7%** |
+| probe | 66.3% | **98.0%** |
+| u2r | 7.5% | **35.8%** |
+| r2l | 0.7% | **9.9%** |
+| normal (false flags) | 2.6% | 6.8% |
+
+That's a legitimate talking point for a report or interview: a single
+supervised classifier plateaus on novel attack variants, and layering an
+unsupervised detector recovers real signal for the cost of roughly 4 points
+of extra false-flagging on normal traffic. R2L is the honest exception — it
+stays near-blind either way, because that's where almost all of the 17
+never-before-seen attack types land.
 
 ## API reference
 
@@ -102,11 +137,14 @@ Triage state persists to `triage.db` (SQLite, created on first run).
 - `true_category_debug` is included in each event for your own
   validation/demo purposes — strip it before showing this to anyone you'd
   want to blind-test.
-- The "Info" severity tier is intentionally noisy (~2,400 events where the
-  isolation forest mildly disagrees with a "normal" classification but not
-  enough to matter) — default to filtering `min_severity=low` or higher for
-  a usable triage queue; that's what the noise-vs-signal tradeoff looks like
-  in a real SOC feed.
+- `min_severity=low` is a safe default filter: every flagged event now sits
+  at `low` or above, so filtering the queue no longer silently discards the
+  ~2,000 real attacks that only the isolation forest catches. The `info`
+  tier holds exactly the events neither model objected to, and is excluded
+  from the queue by `flagged_only` anyway.
+- Roughly 28% of `info` events are in fact attacks that **both** models
+  missed. No severity rule can recover those; they're the pipeline's real
+  false-negative floor and worth stating plainly rather than hiding.
 
 ## Extending this
 

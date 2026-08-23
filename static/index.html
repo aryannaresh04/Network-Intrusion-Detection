@@ -107,6 +107,22 @@
   .btn.primary:hover { filter: brightness(1.08); }
   .btn:disabled { opacity: .4; cursor: default; }
 
+  /* ---- analyst identity ---- */
+  .analyst-field { display: flex; align-items: center; gap: 8px; }
+  .analyst-field > span {
+    font-family: var(--mono); font-size: 10px; color: var(--text-dim);
+    letter-spacing: 0.08em; text-transform: uppercase;
+  }
+  .analyst-field input[type=text] {
+    background: var(--bg-panel); border: 1px solid var(--border); color: var(--text-primary);
+    font-family: var(--mono); font-size: 11.5px; padding: 6px 10px; border-radius: 6px;
+    outline: none; width: 130px; min-width: 0;
+  }
+  .analyst-field input[type=text]:hover { border-color: var(--text-dim); }
+  .analyst-field input[type=text]:focus { border-color: var(--signal); }
+  /* amber edge while unset -- triage actions are attributed to this name */
+  .analyst-field input[type=text].unset { border-color: rgba(251,146,60,0.5); }
+
   /* ---- table ---- */
   .table-wrap { border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; background: var(--bg-panel); }
   table { width: 100%; border-collapse: collapse; }
@@ -193,6 +209,11 @@
       </div>
     </div>
     <div style="display:flex; align-items:center; gap:16px;">
+      <label class="analyst-field" title="Triage actions are attributed to this name">
+        <span>Analyst</span>
+        <input type="text" id="analystInput" placeholder="your name"
+               autocomplete="off" spellcheck="false" maxlength="64" />
+      </label>
       <div class="model-badge" id="modelBadge">loading model info&hellip;</div>
       <div class="live-pill"><span class="live-dot"></span>LIVE FEED</div>
     </div>
@@ -251,6 +272,33 @@
 const API = '';
 let currentEvent = null;
 
+// Every value below is server data that ultimately originates from an API
+// caller (analyst names and notes are free text on the triage endpoint), so
+// it is escaped before it reaches innerHTML. Covers attribute context too --
+// hence the quote characters.
+const ESC_MAP = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ESC_MAP[c]);
+
+// Who the triage actions get attributed to. Persisted per browser so it
+// survives a reload; storage access is wrapped because it throws outright in
+// some privacy modes rather than just returning null.
+const ANALYST_KEY = 'nid.analyst';
+const analystInput = document.getElementById('analystInput');
+const currentAnalyst = () => analystInput.value.trim();
+
+function markAnalystState() { analystInput.classList.toggle('unset', !currentAnalyst()); }
+
+function initAnalyst() {
+  let saved = '';
+  try { saved = localStorage.getItem(ANALYST_KEY) || ''; } catch (_) {}
+  analystInput.value = saved;
+  markAnalystState();
+  analystInput.addEventListener('input', () => {
+    markAnalystState();
+    try { localStorage.setItem(ANALYST_KEY, currentAnalyst()); } catch (_) {}
+  });
+}
+
 const sevLabel = s => ({critical:'Critical', high:'High', medium:'Medium', low:'Low', info:'Info'}[s] || s);
 const statusLabel = s => ({open:'Open', in_progress:'In progress', resolved:'Resolved', false_positive:'False positive', escalated:'Escalated'}[s] || s);
 const fmtTime = ts => new Date(ts*1000).toLocaleString(undefined, {month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit'});
@@ -276,8 +324,8 @@ async function loadStats() {
     </div>`).join('');
 }
 
-function sevChip(sev) { return `<span class="sev-chip ${sev}"><span class="dot"></span>${sevLabel(sev)}</span>`; }
-function statusChip(status) { return `<span class="status-chip ${status}">${statusLabel(status)}</span>`; }
+function sevChip(sev) { return `<span class="sev-chip ${esc(sev)}"><span class="dot"></span>${esc(sevLabel(sev))}</span>`; }
+function statusChip(status) { return `<span class="status-chip ${esc(status)}">${esc(statusLabel(status))}</span>`; }
 
 async function loadEvents() {
   const params = new URLSearchParams({ limit: 200 });
@@ -300,12 +348,12 @@ async function loadEvents() {
   document.getElementById('emptyState').style.display = events.length ? 'none' : 'block';
 
   tbody.innerHTML = events.map(e => `
-    <tr data-id="${e.event_id}">
+    <tr data-id="${esc(e.event_id)}">
       <td>${sevChip(e.severity)}</td>
-      <td class="mono muted">${fmtTime(e.timestamp)}</td>
-      <td class="mono">${e.src_ip} <span class="dim">&rarr;</span> ${e.dst_ip}</td>
-      <td class="mono muted">${e.protocol}/${e.service}</td>
-      <td class="mono">${e.predicted_category.toUpperCase()}${e.isolation_forest_anomalous ? ' <span class="dim" title="Isolation Forest also flagged this as anomalous">⚠</span>' : ''}</td>
+      <td class="mono muted">${esc(fmtTime(e.timestamp))}</td>
+      <td class="mono">${esc(e.src_ip)} <span class="dim">&rarr;</span> ${esc(e.dst_ip)}</td>
+      <td class="mono muted">${esc(e.protocol)}/${esc(e.service)}</td>
+      <td class="mono">${esc(e.predicted_category.toUpperCase())}${e.isolation_forest_anomalous ? ' <span class="dim" title="Isolation Forest also flagged this as anomalous">⚠</span>' : ''}</td>
       <td class="mono muted">${(e.confidence*100).toFixed(0)}%<span class="conf-bar"><i style="width:${e.confidence*100}%"></i></span></td>
       <td>${statusChip(e.triage.status)}</td>
     </tr>`).join('');
@@ -314,7 +362,7 @@ async function loadEvents() {
 }
 
 async function openDrawer(id) {
-  const r = await fetch(API + '/flagged-traffic/' + id);
+  const r = await fetch(API + '/flagged-traffic/' + encodeURIComponent(id));
   const e = await r.json();
   currentEvent = e;
   document.getElementById('drawer').innerHTML = renderDrawer(e);
@@ -333,24 +381,24 @@ function renderDrawer(e) {
   const featKeys = ['duration','protocol_type','service','flag','src_bytes','dst_bytes','count','srv_count','serror_rate','same_srv_rate','logged_in','num_failed_logins'];
   const historyHtml = (e.triage.history || []).slice().reverse().map(h => `
     <div class="history-item">
-      <div class="h-action">${h.action.replace('_',' ')}</div>
-      <div class="h-meta">${h.analyst || 'unassigned'} &middot; ${new Date(h.at*1000).toLocaleString()}${h.notes ? ' &middot; "' + h.notes.replace(/</g,'&lt;') + '"' : ''}</div>
+      <div class="h-action">${esc(h.action.replace('_',' '))}</div>
+      <div class="h-meta">${esc(h.analyst || 'unassigned')} &middot; ${esc(new Date(h.at*1000).toLocaleString())}${h.notes ? ' &middot; "' + esc(h.notes) + '"' : ''}</div>
     </div>`).join('') || '<div class="dim mono" style="font-size:11.5px;">No triage actions yet.</div>';
 
   return `
     <div class="drawer-head">
       <div>
-        <h2>${sevChip(e.severity)} &nbsp;${e.predicted_category.toUpperCase()}</h2>
-        <div class="dim mono" style="font-size:11px;">${e.event_id}</div>
+        <h2>${sevChip(e.severity)} &nbsp;${esc(e.predicted_category.toUpperCase())}</h2>
+        <div class="dim mono" style="font-size:11px;">${esc(e.event_id)}</div>
       </div>
       <button class="drawer-close" id="closeBtn">&times;</button>
     </div>
     <div class="drawer-body">
       <div class="kv">
-        <div>Time</div><div>${fmtTime(e.timestamp)}</div>
-        <div>Source</div><div>${e.src_ip}</div>
-        <div>Destination</div><div>${e.dst_ip}</div>
-        <div>Protocol</div><div>${e.protocol} / ${e.service}</div>
+        <div>Time</div><div>${esc(fmtTime(e.timestamp))}</div>
+        <div>Source</div><div>${esc(e.src_ip)}</div>
+        <div>Destination</div><div>${esc(e.dst_ip)}</div>
+        <div>Protocol</div><div>${esc(e.protocol)} / ${esc(e.service)}</div>
         <div>Confidence</div><div>${(e.confidence*100).toFixed(1)}%</div>
         <div>Iso. Forest</div><div>${e.isolation_forest_anomalous ? 'anomalous (score ' + e.isolation_forest_score.toFixed(3) + ')' : 'consistent with normal'}</div>
       </div>
@@ -363,14 +411,14 @@ function renderDrawer(e) {
         <button class="btn" data-action="false_positive">False positive</button>
         ${e.triage.status !== 'open' ? '<button class="btn" data-action="reopen">Reopen</button>' : ''}
       </div>
-      <textarea id="notesInput" placeholder="Analyst (optional) and notes for this action&hellip;"></textarea>
+      <textarea id="notesInput" placeholder="Notes for this action&hellip;"></textarea>
 
       <div class="section-label">Triage history</div>
       ${historyHtml}
 
       <div class="section-label">Raw connection features</div>
       <div class="feat-grid">
-        ${featKeys.map(k => `<div>${k}</div><div>${feats[k] !== undefined ? feats[k] : '&mdash;'}</div>`).join('')}
+        ${featKeys.map(k => `<div>${esc(k)}</div><div>${feats[k] !== undefined ? esc(feats[k]) : '&mdash;'}</div>`).join('')}
       </div>
     </div>
   `;
@@ -380,10 +428,18 @@ function wireDrawerActions(e) {
   document.getElementById('closeBtn').addEventListener('click', closeDrawer);
   document.querySelectorAll('[data-action]').forEach(btn => {
     btn.addEventListener('click', async () => {
+      const analyst = currentAnalyst();
+      // Assigning to nobody is a no-op -- send the analyst to name themselves
+      // instead of silently recording an unassigned "assign".
+      if (btn.dataset.action === 'assign' && !analyst) {
+        markAnalystState();
+        analystInput.focus();
+        return;
+      }
       const notes = document.getElementById('notesInput').value.trim();
-      await fetch(API + `/flagged-traffic/${e.event_id}/triage`, {
+      await fetch(API + `/flagged-traffic/${encodeURIComponent(e.event_id)}/triage`, {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ action: btn.dataset.action, analyst: 'aryan', notes: notes || null })
+        body: JSON.stringify({ action: btn.dataset.action, analyst: analyst || null, notes: notes || null })
       });
       await openDrawer(e.event_id);
       await Promise.all([loadEvents(), loadStats()]);
@@ -396,6 +452,7 @@ document.getElementById('refreshBtn').addEventListener('click', () => { loadEven
 ['fSeverity','fCategory','fStatus'].forEach(id => document.getElementById(id).addEventListener('change', loadEvents));
 document.getElementById('fSearch').addEventListener('input', () => { clearTimeout(window._t); window._t = setTimeout(loadEvents, 200); });
 
+initAnalyst();
 loadStats(); loadEvents();
 setInterval(() => { loadStats(); loadEvents(); }, 20000);
 </script>

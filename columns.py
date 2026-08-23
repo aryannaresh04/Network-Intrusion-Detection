@@ -6,7 +6,7 @@ Shared schema for the NSL-KDD dataset:
 
 We collapse the ~39 fine-grained attack labels into the 4 standard
 NSL-KDD attack categories (DoS, Probe, R2L, U2R) + normal, which is
-what the Mendix dashboard will surface to analysts.
+what the triage dashboard surfaces to analysts.
 """
 
 COLUMN_NAMES = [

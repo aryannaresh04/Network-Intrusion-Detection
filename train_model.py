@@ -37,7 +37,17 @@ MODEL_DIR.mkdir(exist_ok=True)
 
 def load_split(filename):
     df = pd.read_csv(DATA_DIR / filename, names=COLUMN_NAMES)
-    df["attack_category"] = df["label"].map(ATTACK_CATEGORY_MAP).fillna("dos")  # unseen labels -> conservative
+    df["attack_category"] = df["label"].map(ATTACK_CATEGORY_MAP)
+    # Every label in both NSL-KDD splits is covered by the map today. If a new
+    # one ever appears, fail loudly: silently bucketing it (the previous
+    # behaviour was .fillna("dos")) would corrupt the ground truth these
+    # metrics are computed against, and nothing downstream would notice.
+    unmapped = sorted(df.loc[df["attack_category"].isna(), "label"].unique())
+    if unmapped:
+        raise ValueError(
+            f"{filename}: labels missing from ATTACK_CATEGORY_MAP: {unmapped}. "
+            "Add them to columns.py before training."
+        )
     df = df.drop(columns=["label", "difficulty"])
     return df
 
