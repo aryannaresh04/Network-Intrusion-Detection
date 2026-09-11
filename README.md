@@ -22,7 +22,7 @@ makes it feel like an actual tool, so I built both.
 
 ---
 
-## Try it
+## Running it locally
 
 ```bash
 pip install -r requirements.txt
