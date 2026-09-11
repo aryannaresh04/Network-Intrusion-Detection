@@ -1,159 +1,247 @@
-# Network Intrusion / Traffic Anomaly Detector
+# Network Intrusion Detection — SOC Triage Tool
 
-A self-contained SOC-style triage tool: a trained classifier flags suspicious
-network traffic, a FastAPI backend serves the alert feed and severity scores,
-and a single-page dashboard gives an analyst a queue to assign/resolve/mark
-false-positive.
+An intrusion detection system that flags suspicious network traffic with two
+complementary ML models, ranks what it finds by severity, and hands it to an
+analyst in a triage dashboard where alerts can be assigned, resolved, escalated,
+or marked as false positives.
+
+The detection half is the part everyone builds. The triage half is the part that
+makes it feel like an actual tool, so I built both.
+
+<p>
+  <img alt="Python 3" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white">
+  <img alt="scikit-learn" src="https://img.shields.io/badge/scikit--learn-1.6-F7931E?logo=scikitlearn&logoColor=white">
+  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-persistence-003B57?logo=sqlite&logoColor=white">
+</p>
+
+<!-- Add a dashboard screenshot here. It's the single best thing you can add to
+     this page for anyone skimming:
+     ![Triage dashboard](docs/dashboard.png)
+-->
+
+---
+
+## Try it
+
+```bash
+pip install -r requirements.txt
+python3 train_model.py        # trains both models, writes ./model/  (~30s)
+uvicorn app:app --reload      # API + dashboard on :8000
+```
+
+Then open http://localhost:8000/ for the dashboard, or
+http://localhost:8000/docs for the auto-generated API reference.
+
+There's nothing to configure. No database to set up, no external services.
+Triage state goes into a local SQLite file that gets created on first run.
+
+---
+
+## How it's put together
 
 ```
-nid_project/
-├── data/                  NSL-KDD train/test sets
-├── columns.py             feature schema + attack-category mapping
-├── train_model.py         trains the models, writes ./model/
-├── model/                 trained artifacts + metrics.json (generated)
-├── app.py                 FastAPI backend (detection API + triage workflow)
-├── static/index.html      triage dashboard (served at http://localhost:8000/)
+├── data/                  NSL-KDD train/test splits
+├── columns.py             Feature schema + attack-category mapping
+├── train_model.py         Trains both models, writes ./model/
+├── model/                 Trained artifacts + metrics.json  (generated)
+├── app.py                 FastAPI backend: detection API + triage workflow
+├── static/index.html      Single-page triage dashboard
 └── requirements.txt
 ```
 
-## Setup
-
-```bash
-pip install -r requirements.txt --break-system-packages   # drop the flag if not needed on your machine
-python3 train_model.py        # trains + saves the model (~30s)
-uvicorn app:app --reload      # serves API + dashboard at http://localhost:8000/
-```
-
-Open **http://localhost:8000/** for the dashboard. API docs (auto-generated
-by FastAPI) are at **http://localhost:8000/docs**.
-
-## How detection works
-
-**Dataset:** NSL-KDD (125,973 train / 22,544 test connection records, 41
-features, 5 classes: `normal`, `dos`, `probe`, `r2l`, `u2r`). Chosen over
-CICIDS2017 for this MVP because it's pre-labeled, small enough to iterate on
-quickly, and is the standard academic benchmark for this exact problem — the
-`data-analysis`-scale version (CICIDS2017 flow extraction from your home lab
-with CICFlowMeter/Zeek) is a natural "v2" if you want to extend this later
-with your own captured traffic.
-
-**Two models, deliberately layered:**
-
-1. **RandomForestClassifier** (`class_weight="balanced"`, 200 trees) —
-   supervised multi-class classifier. This is the primary signal and it's
-   explainable via `feature_importances_`, which matters for a SOC analyst
-   who needs to know *why* something was flagged, not just that it was.
-2. **IsolationForest**, trained only on `normal` traffic — an unsupervised
-   anomaly detector that acts as a zero-day/novel-attack safety net. An
-   event is flagged if *either* model considers it suspicious.
-
-**Severity** is a heuristic combining the predicted attack category, the
-classifier's confidence, and whether the isolation forest independently
-agrees it's anomalous (`_severity_for()` in `app.py`). Two rules keep the
-tiers meaningful rather than merely decorative:
-
-- **Corroboration can raise priority but never manufacture a `critical`.**
-  Model agreement is near-unconditional on the common classes (confidence
-  >0.85 fires on 87% of DoS predictions; the isolation forest agrees on 88%
-  of them), so letting agreement escalate DoS from its `high` base would put
-  a quarter of all traffic in `critical`. That tier is reserved for
-  categories whose *impact* is critical on its own — u2r, i.e. host
-  compromise.
-- **Isolation-forest-only detections land in the queue, not in `info`.**
-  When the classifier says `normal` and only the anomaly detector objects,
-  the event is tiered by anomaly score (`≥0.05` → `medium`, below → `low`).
-  These are the novel-attack catches the layered design exists for, and 83%
-  of them are real attacks — burying them in `info` would delete the second
-  model's entire contribution from the analyst's view.
-
-The resulting queue is a genuine ordering — precision falls monotonically as
-you descend it:
-
-| tier | events | share that are real attacks |
-|---|---|---|
-| critical | 2 | 50% |
-| high | 5,842 | 98.9% |
-| medium | 2,621 | 93.0% |
-| low | 1,571 | 73.9% |
-| info (not queued) | 12,508 | 27.7% |
-
-## Results — and an honest read on them
+Every connection record goes through both models at once, and their two opinions
+get combined into a single severity score:
 
 ```
-              precision  recall  f1
-dos                0.96    0.76 0.85
-normal             0.63    0.97 0.77
-probe              0.85    0.60 0.70
-r2l                0.85    0.01 0.01
-u2r                0.50    0.03 0.06
-accuracy: 0.737   macro-F1: 0.478
+                   Connection record
+                           │
+             ┌─────────────┴─────────────┐
+             ▼                           ▼
+       RandomForest               IsolationForest
+       (supervised)               (unsupervised)
+             │                           │
+   category + confidence           anomaly score
+             │                           │
+             └─────────────┬─────────────┘
+                           ▼
+                   severity scoring
+                           │
+                           ▼
+                     triage queue ──────► SQLite triage state
 ```
 
-The weak R2L/U2R recall isn't a tuning failure — it's the defining property
-of NSL-KDD's test set. **17 of the fine-grained attack types in `KDDTest+`
-never appear in `KDDTrain+` at all** (e.g. `httptunnel`, `snmpguess`,
-`xlock`, `sqlattack`), and most of the R2L test traffic falls into exactly
-that bucket. NSL-KDD was built this way on purpose, to test generalization
-to unseen attack variants rather than memorization — which is also *why*
-the IsolationForest is in the pipeline. Share of each true class that the
-pipeline flags at all, classifier alone vs. both models combined:
+Built with Python, scikit-learn, FastAPI, Pydantic, SQLite, and a plain JS
+front end with no framework.
 
-| true class | classifier only | + isolation forest |
-|---|---|---|
-| dos | 77.2% | **89.7%** |
-| probe | 66.3% | **98.0%** |
-| u2r | 7.5% | **35.8%** |
-| r2l | 0.7% | **9.9%** |
-| normal (false flags) | 2.6% | 6.8% |
+---
 
-That's a legitimate talking point for a report or interview: a single
-supervised classifier plateaus on novel attack variants, and layering an
-unsupervised detector recovers real signal for the cost of roughly 4 points
-of extra false-flagging on normal traffic. R2L is the honest exception — it
-stays near-blind either way, because that's where almost all of the 17
-never-before-seen attack types land.
+## The two models, and why there are two
 
-## API reference
+I trained on **NSL-KDD**: 125,973 training records and 22,544 test records, 41
+features each, with the fine-grained attack labels collapsed into five classes
+(`normal`, `dos`, `probe`, `r2l`, `u2r`). It's the standard benchmark for this
+problem, it comes labeled, and it's small enough to retrain in about thirty
+seconds while iterating.
 
-| Endpoint | Purpose |
+**The RandomForest** (200 trees, `class_weight="balanced"`) is the main signal.
+I picked it over something with a higher ceiling because it can tell you which
+features drove a decision through `feature_importances_`. An analyst staring at
+an alert needs to know why it fired, and a model that can't answer that is
+hard to act on. The class weighting isn't optional either: U2R has around 50
+training samples sitting next to 67,000 normal ones.
+
+**The IsolationForest** only ever sees normal traffic during training. That's the
+point. It learns what ordinary looks like and objects to anything that doesn't
+match, which catches attacks the classifier has no template for. If either model
+objects to a record, it lands in the queue.
+
+### Getting severity right took a couple of tries
+
+Severity comes from the predicted category, the classifier's confidence, and
+whether the isolation forest independently agrees (`_severity_for()` in
+`app.py`). Two of the rules in there exist because the obvious version didn't
+work:
+
+The first is that agreement between the models can bump something up a tier, but
+it can never create a `critical`. When I first wired it up, agreement turned out
+to be nearly unconditional on the common classes. Confidence above 0.85 fires on
+87% of DoS predictions, and the isolation forest agrees on 88% of those. Letting
+that escalate DoS off its `high` baseline dumped about a quarter of all traffic
+into `critical`, which makes the tier meaningless. Now `critical` is reserved for
+categories that are critical on their own merits, which really just means U2R,
+since that's host compromise.
+
+The second is about what happens when the classifier says `normal` and only the
+isolation forest disagrees. Those could easily be dismissed as noise, but 83% of
+them turn out to be real attacks. They're exactly what the second model is there
+for. So instead of dropping them into `info` where the default filter would hide
+them, they get tiered by anomaly score: `≥0.05` becomes `medium`, anything below
+becomes `low`.
+
+The result is a queue that's actually ordered. Precision drops steadily as you
+work your way down it:
+
+| Tier | Events | Share that are real attacks |
+|---|---:|---:|
+| `critical` | 2 | 50.0% |
+| `high` | 5,842 | 98.9% |
+| `medium` | 2,621 | 93.0% |
+| `low` | 1,571 | 73.9% |
+| `info` *(not queued)* | 12,508 | 27.7% |
+
+---
+
+## Results
+
+```
+              precision  recall    f1
+dos                0.96    0.76  0.85
+normal             0.63    0.97  0.77
+probe              0.85    0.60  0.70
+r2l                0.85    0.01  0.01
+u2r                0.50    0.03  0.06
+
+accuracy: 0.737    macro-F1: 0.478
+```
+
+### What the second model adds
+
+Here's how much of each attack class gets flagged at all, with the classifier
+alone versus both models together:
+
+| True class | Classifier only | + IsolationForest |
+|---|---:|---:|
+| `dos` | 77.2% | **89.7%** |
+| `probe` | 66.3% | **98.0%** |
+| `u2r` | 7.5% | **35.8%** |
+| `r2l` | 0.7% | **9.9%** |
+| `normal` *(false flags)* | 2.6% | 6.8% |
+
+Probe detection goes from two-thirds to nearly everything, and U2R roughly
+quintuples. The cost is about four extra percentage points of false flags on
+normal traffic. For a queue a human is already reviewing, that's a trade worth
+making.
+
+### Why R2L and U2R recall look bad
+
+Short version: that's the benchmark doing its job, not the model failing.
+
+**17 of the attack types in `KDDTest+` never appear in `KDDTrain+` at all** —
+things like `httptunnel`, `snmpguess`, `xlock`, and `sqlattack` — and most of the
+R2L test traffic is made up of exactly those. NSL-KDD was built that way on
+purpose, to check whether a model generalizes to attack variants it's never seen
+instead of just memorizing the ones it has. That's the whole reason the second
+model is in the pipeline.
+
+R2L stays the genuine weak spot. It's close to blind either way, because that's
+where almost all 17 of the unseen attack types ended up. I'd rather say that
+plainly than bury it.
+
+One more number in the same spirit: about 28% of the `info` tier is attacks that
+both models missed. No amount of severity tuning recovers those. That's the
+pipeline's false-negative floor.
+
+---
+
+## API
+
+| Endpoint | What it does |
 |---|---|
-| `GET /flagged-traffic` | Alert feed. Filters: `min_severity`, `category`, `status`, `flagged_only` |
-| `GET /flagged-traffic/{id}` | Full detail incl. raw connection features + triage history |
+| `GET /flagged-traffic` | Alert feed. Filters: `min_severity`, `category`, `status`, `flagged_only`, `limit`, `offset` |
+| `GET /flagged-traffic/{id}` | One alert in full, including raw connection features and triage history |
 | `POST /flagged-traffic/{id}/triage` | `{"action": "assign\|resolve\|false_positive\|reopen\|escalate", "analyst": "...", "notes": "..."}` |
-| `GET /stats` | Dashboard tile numbers (severity/category/triage-status breakdowns) |
-| `POST /predict` | Score a single hand-built connection record (what-if / manual entry) |
-| `GET /model-info` | Full `metrics.json` (accuracy, confusion matrix, feature importances) |
+| `GET /stats` | Severity, category, and status breakdowns for the dashboard tiles |
+| `POST /predict` | Score a single hand-built connection record for what-if checks |
+| `GET /model-info` | Everything in `metrics.json`: accuracy, confusion matrix, feature importances |
+| `GET /health` | Liveness check |
 
-Triage state persists to `triage.db` (SQLite, created on first run).
+A few things in here I'd point out:
 
-## Notes / things to know before you demo this
+CORS is an explicit allowlist rather than `*`. The triage endpoints change state
+and have no auth on them, so a wildcard would let any page the analyst happens to
+have open start driving the alert queue.
 
-- NSL-KDD has no timestamps or IP addresses (it's pre-extracted connection
-  records, not raw packet captures), so the "live feed" replays the held-out
-  test set through the model and synthesizes plausible IPs/timestamps for
-  display. **The classification itself is real** — only the IP/timestamp
-  dressing is simulated. This is called out in `app.py`'s comments so it's
-  never confused with the model faking results.
-- `true_category_debug` is included in each event for your own
-  validation/demo purposes — strip it before showing this to anyone you'd
-  want to blind-test.
-- `min_severity=low` is a safe default filter: every flagged event now sits
-  at `low` or above, so filtering the queue no longer silently discards the
-  ~2,000 real attacks that only the isolation forest catches. The `info`
-  tier holds exactly the events neither model objected to, and is excluded
-  from the queue by `flagged_only` anyway.
-- Roughly 28% of `info` events are in fact attacks that **both** models
-  missed. No severity rule can recover those; they're the pipeline's real
-  false-negative floor and worth stating plainly rather than hiding.
+`/predict` returns a `warnings` array when it gets a `service`, `flag`, or
+`protocol` value that wasn't in the training vocabulary. Those get encoded as all
+zeros, which produces a perfectly confident-looking score that you shouldn't
+trust, so it says so out loud.
 
-## Extending this
+Training now fails loudly on an attack label it doesn't recognize. It used to
+quietly bucket them into `dos` with a `.fillna()`, which meant a new label would
+corrupt the ground truth that every metric on this page is measured against, and
+nothing would have caught it.
 
-- Swap in CICIDS2017 flow data from your home lab (CICFlowMeter/Zeek output
-  is flow-based, similar shape to NSL-KDD's 41 features) to test on traffic
-  you've actually generated rather than a canned dataset.
-- Add a `/model/retrain` endpoint that ingests newly-labeled triage
-  decisions (`false_positive` triage actions) as training feedback —
-  active-learning loop.
-- Swap RandomForest for a small autoencoder (reconstruction-error-based
-  anomaly score) if you want the "deep learning" angle for the write-up
-  instead of the classical-ML one.
+---
+
+## What's real and what isn't
+
+NSL-KDD ships as pre-extracted connection records, so it has no timestamps and no
+IP addresses. The dashboard's live feed replays the held-out test set through the
+model and generates plausible-looking IPs and timestamps so the UI has something
+to show.
+
+The classification is completely real. Only the IP and timestamp dressing is
+made up. This is flagged in `app.py` too, so it can't get mistaken for the model
+inventing its results.
+
+Each event also carries a `true_category_debug` field with the ground truth,
+which makes validating things much easier. It's worth stripping before any
+blind evaluation.
+
+---
+
+## Where I'd take it next
+
+Real captured traffic is the obvious one. CICIDS2017 flow data from
+CICFlowMeter or Zeek has a similar shape to NSL-KDD's 41 features, so swapping it
+in would let me test against traffic I generated myself in a home lab instead of
+a canned dataset.
+
+After that, an active learning loop: a `/model/retrain` endpoint that feeds
+analyst triage decisions back into training, especially the false-positive calls,
+since those are the corrections with the most signal in them.
+
+And I'd like to try a small autoencoder in place of the IsolationForest, scoring
+anomalies by reconstruction error, mostly to see how a deep learning approach
+compares against the classical one already here.
